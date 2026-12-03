@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hoone bot v3</title>
+<style>
+:root { --bg:#f3f1ec; --panel:#fff; --ink:#1b1d21; --mute:#5d636d; --line:#d9d6cf; --acc:#c4302b; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --bg:#15171a; --panel:#1e2125; --ink:#eceae5; --mute:#9aa0a8; --line:#33373d; --acc:#ff6b5e; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+main { display:grid; grid-template-columns: minmax(0,1fr) 380px; gap:16px; padding:16px; align-items:start; }
+@media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+iframe { width:100%; aspect-ratio:16/10; border:1px solid var(--line); border-radius:8px; background:#000; }
+aside { display:flex; flex-direction:column; gap:12px; }
+section, details { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
+h1 { font-size:18px; margin:0 0 6px; } h2 { font-size:14px; margin:0 0 8px; }
+p { margin:0 0 8px; color:var(--mute); } summary { cursor:pointer; font-weight:600; }
+button, select { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--ink); cursor:pointer; margin:0 4px 6px 0; }
+button.go { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+button:hover { border-color:var(--acc); } button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+textarea { width:100%; height:140px; font:12px/1.4 ui-monospace, monospace; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:6px; }
+canvas { width:100%; border:1px solid var(--line); border-radius:6px; background:#000; }
+#eye { image-rendering:pixelated; margin:0; display:block; }
+#eyebox { position:fixed; right:12px; bottom:12px; width:min(360px, 46vw); z-index:50; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px; box-shadow:0 4px 18px rgba(0,0,0,.28); }
+.eyehead { display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:6px; } .eyehead b { flex:1; } #eyeinfo { color:var(--mute); font-size:12px; }
+#eyehide { margin:0; padding:0 8px; } .eyeopt { font-size:12px; margin:6px 0 0; color:var(--mute); }
+#stats { font:13px/1.6 ui-monospace, monospace; white-space:pre-wrap; margin:0; }
+label { display:block; margin:4px 0 8px; } input[type=range] { width:100%; }
+.good { color:#2e9b57; } .bad { color:var(--acc); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+</head>
+<body>
+<main>
+  <div>
+    <iframe id="game" src="/" allow="fullscreen; autoplay" title="hoone.net"></iframe>
+    <p style="margin-top:8px">Load your map in the player and press Play once, then press Start learning. Keep this tab visible.</p>
+  </div>
+  <aside>
+    <section>
+      <h1>Hoone bot v3</h1>
+      <button id="start" class="go">Start learning</button>
+      <button id="base">Baseline test (follow dirt path)</button>
+      <button id="stop">Stop</button>
+      <label>Game speed: <b id="spdv">1</b>×<input id="spd" type="range" min="1" max="8" value="1"></label>
+      <label>Bot looks every <b id="decv">2</b> frame(s) = <b id="decf">30</b> fps<input id="dec" type="range" min="1" max="6" value="2"></label>
+      <label>Vision resolution:
+        <select id="res"><option value="low">96×60</option><option value="mid">128×80</option><option value="high">192×120</option></select>
+        <span style="color:var(--mute);font-size:12px">(changing reloads; each size keeps its own brain)</span></label>
+      <pre id="stats">Loading…</pre>
+    </section>
+    <section>
+      <h2>Progress per training update</h2>
+      <canvas id="chart" width="340" height="120"></canvas>
+      <p>Orange: average distance covered. Grey: average reward score.</p>
+    </section>
+    <section>
+      <h2>Finish times</h2>
+      <pre id="times" style="font:13px/1.5 ui-monospace,monospace;margin:0;white-space:pre-wrap">No finish yet.</pre>
+    </section>
+    <section>
+      <h2>Water</h2>
+      <p>Drive the car into water (or park it facing water) and press Calibrate so the bot learns exactly what water looks like in your map. The red tint in the preview panel shows what it thinks is water.</p>
+      <button id="cal">Calibrate water from view</button><button id="calx">Clear</button>
+    </section>
+    <section>
+      <h2>Dirt path (baseline driver)</h2>
+      <p>Sit the car on the dirt path and press Calibrate so the scripted driver knows the path colour. The baseline test drives up to 3 clean finishes (8 attempts) with a follow-the-path script; only runs that never left the path count as clean times. Green tint in the preview (bottom right) = what it thinks is path.</p>
+      <button id="cald">Calibrate dirt from view</button><button id="caldx">Clear</button>
+      <label style="font-size:13px"><input type="checkbox" id="strict" checked> Abort an attempt if it leaves the path for 2 s</label>
+    </section>
+    <section>
+      <h2>Best run</h2>
+      <button id="rec">Replay and record best.webm</button>
+      <button id="exp">Download best.json</button>
+      <button id="wts">Download brain</button>
+      <button id="reset">Reset learning</button>
+    </section>
+    <details>
+      <summary>Tools</summary>
+      <p style="margin-top:8px">Probe the game, or test the controls.</p>
+      <button id="probe">Run probe</button> <button id="keyw">Hold W</button> <button id="keyg">Press G</button>
+      <textarea id="out" readonly placeholder="Probe results appear here"></textarea>
+    </details>
+  </aside>
+</main>
+<div id="eyebox" role="region" aria-label="What the bot sees">
+  <div class="eyehead"><b>What the bot sees</b> <span id="eyeinfo"></span>
+    <button id="eyehide" title="Hide / show" aria-label="Hide or show preview">–</button></div>
+  <div id="eyebody">
+    <canvas id="eye" width="128" height="80"></canvas>
+    <label class="eyeopt"><input type="checkbox" id="ovl" checked> Overlay: water red, path green, car box blue</label>
+  </div>
+</div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id), fr = $('game');
+const B = () => { try { return fr.contentWindow.__bot; } catch (e) { return null; } };
+
+// ================= settings =================
+const PRESETS = { low: [96, 60], mid: [128, 80], high: [192, 120] };
+const CFGKEY = 'hoone-bot-cfg-v3', SKEY = 'hoone-bot-v3b';
+let cfg = { res: 'mid', dec: 2, spd: 1, water: null, dirt: null, v: 2 };
+try { Object.assign(cfg, JSON.parse(localStorage.getItem(CFGKEY) || '{}')); } catch (e) {}
+if (!PRESETS[cfg.res]) cfg.res = 'mid';
+if (cfg.v !== 2) { cfg.v = 2; cfg.spd = 1; }               // older default of 2x was too heavy for the browser
+const saveCfg = () => { try { localStorage.setItem(CFGKEY, JSON.stringify(cfg)); } catch (e) {} };
+const [IW, IH] = PRESETS[cfg.res];
+const NF = 3, NC = NF * 3, NV = 14, NA = 6;              // 3 stacked RGB frames, 14 extra numbers, 3 steer + 3 throttle outputs
+const MODEL_URL = 'indexeddb://hoone-bot-v3b-' + cfg.res, BEST_URL = 'indexeddb://hoone-bot-v3b-best-' + cfg.res;
+
+// PPO + reward settings
+const GAMMA = 0.99, LAM = 0.95, CLIP = 0.2, ENT = 0.01, LR = 2.5e-4, EPOCHS = 3, MB = 32, ROLLOUT = 1024, RS = 0.1;
+const MAXT = 120;                                          // seconds before a run is cut off
+
+// ================= saved state =================
+let S = { gen: 0, episodes: 0, finishes: 0, bestTime: 0, times: [], hist: [], map: '', best: null, baseline: null };
+try { const s = JSON.parse(localStorage.getItem(SKEY)); if (s && s.hist) S = Object.assign(S, s); } catch (e) {}
+const save = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) {} };
+
+// ================= the neural network =================
+let model = null, bestModel = null, opt = null, ready = false, initMsg = 'Loading network…';
+function buildModel() {
+  const img = tf.input({ shape: [IH, IW, NC] }), vec = tf.input({ shape: [NV] });
+  const cv = (f, k, s) => tf.layers.conv2d({ filters: f, kernelSize: k, strides: s, padding: 'same', activation: 'relu', kernelInitializer: 'heNormal' });
+  let x = cv(32, 5, 2).apply(img);
+  x = cv(48, 3, 2).apply(x); x = cv(64, 3, 2).apply(x); x = cv(96, 3, 2).apply(x); x = cv(96, 3, 1).apply(x);
+  x = tf.layers.flatten().apply(x);
+  const v = tf.layers.dense({ units: 64, activation: 'relu' }).apply(vec);
+  let h = tf.layers.concatenate().apply([x, v]);
+  h = tf.layers.dense({ units: 512, activation: 'relu', kernelInitializer: 'heNormal' }).apply(h);
+  h = tf.layers.dense({ units: 256, activation: 'relu', kernelInitializer: 'heNormal' }).apply(h);
+  const logits = tf.layers.dense({ units: NA, name: 'logits', kernelInitializer: tf.initializers.randomNormal({ stddev: 0.01 }) }).apply(h);
+  const value = tf.layers.dense({ units: 1, name: 'value' }).apply(h);
+  const m = tf.model({ inputs: [img, vec], outputs: [logits, value] });
+  const L = m.getLayer('logits'), w = L.getWeights();     // start out leaning on W so the first runs move
+  const nb = tf.tensor1d([0, 1.5, 0, -1, 3, -2]); L.setWeights([w[0], nb]); nb.dispose();   // do not dispose w[]: they are the layer's live variables
+  return m;
+}
+async function loadOr(url) { try { return await tf.loadLayersModel(url); } catch (e) { return null; } }
+async function init() {
+  if (!window.tf) { initMsg = 'TensorFlow.js failed to load (check your connection / ad blocker).'; return; }
+  try { tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 256 * 1024 * 1024); } catch (e) {}
+  try { await tf.setBackend('webgl'); } catch (e) {}
+  await tf.ready();
+  model = await loadOr(MODEL_URL);
+  if (model && model.inputs[0].shape[1] !== IH) model = null;
+  if (!model) { model = buildModel(); S.gen = 0; }
+  bestModel = await loadOr(BEST_URL);
+  opt = tf.train.adam(LR);
+  ready = true;
+  initMsg = (tf.getBackend() !== 'webgl' ? 'WARNING: WebGL unavailable, running on CPU (very slow). ' : '') + 'Network ready: ' + model.countParams().toLocaleString() + ' weights, backend ' + tf.getBackend() + '.';
+}
+const persist = async (m, url) => { try { await m.save(url); } catch (e) { console.warn('save failed', e); } };
+
+// ================= vision =================
+const K = 1 / 255;
+const sc = document.createElement('canvas'); sc.width = IW; sc.height = IH;
+const sx = sc.getContext('2d', { willReadFrequently: true }); sx.imageSmoothingQuality = 'high';
+function grab(b) {
+  sx.drawImage(b.canvas(), 0, 0, IW, IH);
+  const d = sx.getImageData(0, 0, IW, IH).data, f = new Uint8Array(IW * IH * 3);
+  for (let i = 0, j = 0; i < d.length; i += 4, j += 3) { f[j] = d[i]; f[j + 1] = d[i + 1]; f[j + 2] = d[i + 2]; }
+  return f;
+}
+function isWater(r, g, b) {
+  const W = cfg.water;
+  if (W) { const dr = r - W.r, dg = g - W.g, db = b - W.b; return dr * dr + dg * dg + db * db < W.tol * W.tol; }
+  return b > 110 && b > r * 1.5 && b > g * 1.2 && b - r > 60;   // default guess: strongly saturated blue ground. Calibrate for accuracy.
+}
+const WY0 = Math.floor(IH * 0.42);                                 // horizon is ~40% down: only look below it so sky is not mistaken for water
+const CAR = { x0: 0.44, x1: 0.56, y0: 0.52, y1: 0.72 };            // where the player's own car sits on screen (its blue roof rack is not water)
+const inCar = (x, y) => x >= IW * CAR.x0 && x <= IW * CAR.x1 && y >= IH * CAR.y0 && y <= IH * CAR.y1;
+function waterStats(f) {
+  const c = [0, 0, 0], tot = (IH - WY0) * Math.floor(IW / 3);
+  for (let y = WY0; y < IH; y++) for (let x = 0; x < IW; x++) {
+    if (inCar(x, y)) continue;
+    const i = (y * IW + x) * 3;
+    if (isWater(f[i], f[i + 1], f[i + 2])) c[Math.min(2, Math.floor((x * 3) / IW))]++;
+  }
+  return c.map((n) => Math.min(1, n / tot));
+}
+function isDirt(r, g, b) {
+  const D = cfg.dirt;
+  if (D) { const dr = r - D.r, dg = g - D.g, db = b - D.b; return dr * dr + dg * dg + db * db < D.tol * D.tol; }
+  return r > 120 && r - b > 25 && r - b < 95 && g > b + 8 && g < r - 8 && g > r * 0.7 && b > r * 0.56;   // default: the tan / pink-beige track (excludes red kerbs, green grass, grey-lilac cliffs)
+}
+function calibrateWater(kind) {
+  kind = kind || 'water';
+  const b = B(); if (!b || !b.canvas()) { msg = 'Game not ready.'; return; }
+  const f = grab(b), x0 = Math.floor(IW * 0.4), x1 = Math.floor(IW * 0.6), y0 = Math.floor(IH * 0.76);
+  let n = 0, m = [0, 0, 0], q = [0, 0, 0];
+  for (let y = y0; y < IH; y++) for (let x = x0; x < x1; x++) { const i = (y * IW + x) * 3; n++; for (let c = 0; c < 3; c++) { m[c] += f[i + c]; q[c] += f[i + c] * f[i + c]; } }
+  const mean = m.map((v) => v / n), sd = q.map((v, c) => Math.sqrt(Math.max(0, v / n - mean[c] * mean[c])));
+  const tol = Math.max(28, Math.min(90, 2.5 * Math.sqrt(sd.reduce((a, v) => a + v * v, 0))));
+  cfg[kind] = { r: mean[0], g: mean[1], b: mean[2], tol }; saveCfg();
+  msg = (kind === 'dirt' ? 'Dirt path' : 'Water') + ' calibrated to rgb(' + mean.map((v) => v.toFixed(0)).join(',') + '), tolerance ' + tol.toFixed(0) + '.';
+}
+
+// ================= controls =================
+const held = { W: 0, A: 0, S: 0, D: 0 };
+function setKeys(a) {
+  const want = { A: a.steer === 0, D: a.steer === 2, W: a.thr === 1, S: a.thr === 2 };
+  for (const k in want) if (!!held[k] !== want[k]) { B().key(k, want[k]); held[k] = want[k] ? 1 : 0; }
+}
+const releaseAll = () => { try { setKeys({ steer: 1, thr: 0 }); } catch (e) {} };
+
+// ================= policy =================
+const inBuf = new Float32Array(IH * IW * NC), mbBuf = new Float32Array(MB * IH * IW * NC);
+function fillImg(buf, off, frames) {
+  const n = IW * IH;
+  for (let k = 0; k < NF; k++) { const f = frames[k]; for (let p = 0, o = off + k * 3; p < n; p++, o += NC) { const i = p * 3; buf[o] = f[i] * K; buf[o + 1] = f[i + 1] * K; buf[o + 2] = f[i + 2] * K; } }
+}
+function infer(m, frames, vec) {
+  fillImg(inBuf, 0, frames);
+  const o = tf.tidy(() => { const [lg, v] = m.predict([tf.tensor4d(inBuf, [1, IH, IW, NC]), tf.tensor2d(vec, [1, NV])]); return tf.concat([lg, v], 1); });
+  const a = o.dataSync(); o.dispose(); return a;
+}
+async function inferAsync(m, frames, vec) {
+  fillImg(inBuf, 0, frames);                                   // tensor4d copies inBuf immediately, so reuse is safe
+  const o = tf.tidy(() => { const [lg, v] = m.predict([tf.tensor4d(inBuf, [1, IH, IW, NC]), tf.tensor2d(vec, [1, NV])]); return tf.concat([lg, v], 1); });
+  const a = await o.data(); o.dispose(); return a;             // async read: the page and the game keep rendering while the GPU works
+}
+function softmax3(a, off) { const m = Math.max(a[off], a[off + 1], a[off + 2]), e = [0, 1, 2].map((i) => Math.exp(a[off + i] - m)), s = e[0] + e[1] + e[2]; return e.map((v) => v / s); }
+function pick(p, greedy) { if (greedy) return p.indexOf(Math.max(...p)); const u = Math.random(); return u < p[0] ? 0 : u < p[0] + p[1] ? 1 : 2; }
+function makeVec(e, h, w) {
+  const v = new Float32Array(NV);
+  v[0] = Math.min(h.speed / 150, 2); v[1] = Math.sin(h.angle); v[2] = Math.cos(h.angle);
+  v[3] = Math.min(h.dist / Math.max(e.start, 1), 2); v[4] = w[0]; v[5] = w[1]; v[6] = w[2];
+  v[7 + e.prevA[0]] = 1; v[10 + e.prevA[1]] = 1;            // last steer + last throttle (7..12)
+  v[13] = Math.min(e.n / 60 / MAXT, 1);
+  return v;
+}
+
+// ================= scripted baseline driver (strict path follower) =================
+// Finds the dirt strip in three bands ahead (near / mid / far), keeps the car on its centreline, slows for bends and
+// near the edges, and recovers (slow crawl back toward the path) if the ground under the nose stops being dirt.
+const BASE = { cruise: 40, edgeSpeed: 15, recoverSpeed: 10, band: 6, edgeAt: 0.55, waterAhead: 0.25, stuckSecs: 1.2, reverseSecs: 1.0 };
+const pathPix = (f, i) => isDirt(f[i], f[i + 1], f[i + 2]) && !isWater(f[i], f[i + 1], f[i + 2]);
+function pathRow(f, y) {                                        // the dirt run on this row closest to the screen centre
+  const mid = IW / 2; let best = null, bd = 1e9, st = -1, last = -1, gap = 0;
+  const close = (a, b) => { if (b - a < 2) return; const d = mid >= a && mid <= b ? 0 : Math.min(Math.abs(a - mid), Math.abs(b - mid)); if (d < bd) { bd = d; best = { cx: (a + b) / 2, w: b - a + 1 }; } };
+  for (let x = 0; x < IW; x++) {
+    if (inCar(x, y)) { if (st >= 0) { last = x; gap = 0; } continue; }
+    if (pathPix(f, (y * IW + x) * 3)) { if (st < 0) st = x; last = x; gap = 0; }
+    else if (st >= 0 && ++gap > 2) { close(st, last); st = -1; }
+  }
+  if (st >= 0) close(st, last);
+  return best;
+}
+function pathBand(f, y0, y1) {
+  let cx = 0, w = 0, n = 0;
+  for (let y = y0; y < y1; y += 2) { const r = pathRow(f, y); if (r) { cx += r.cx; w += r.w; n++; } }
+  return n ? { cx: cx / n, w: w / n } : null;
+}
+function dirtFrac(f, y0, y1, x0, x1) {
+  let n = 0, d = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { n++; if (pathPix(f, (y * IW + x) * 3)) d++; }
+  return n ? d / n : 0;
+}
+function centroidErr(f) {                                       // coarse "where is any dirt" fallback for recovery
+  let sx = 0, n = 0;
+  for (let y = Math.floor(IH * 0.42); y < Math.floor(IH * 0.95); y++) for (let x = 0; x < IW; x++) if (!inCar(x, y) && pathPix(f, (y * IW + x) * 3)) { sx += x; n++; }
+  return n > IW * IH * 0.004 ? (sx / n - IW / 2) / (IW / 2) : null;
+}
+function drive(e, h, f, w, t, dt) {
+  const half = IW / 2, Y = (v) => Math.floor(IH * v);
+  const near = pathBand(f, Y(0.76), Y(0.90)), mid = pathBand(f, Y(0.46), Y(0.51)), far = pathBand(f, Y(0.42), Y(0.46));
+  // off = no dirt under/behind the car; warn = no dirt just ahead of the nose
+  const off = dirtFrac(f, Y(0.72), Y(0.80), Math.floor(IW * 0.44), Math.floor(IW * 0.56)) < 0.4;
+  const warn = dirtFrac(f, Y(0.47), Y(0.51), Math.floor(IW * 0.43), Math.floor(IW * 0.57)) < 0.4;
+  if (t > 1 && off) { e.offCont += dt; e.offT += dt; if (!e.offActive && e.offCont > 0.3) { e.offActive = true; e.offEvents++; } }
+  else { e.offCont = 0; e.offActive = false; }
+  let err = 0, en = 0, seen = !!(near || mid || far);
+  if (seen) {
+    if (near) en = (near.cx - half) / Math.max(near.w / 2, IW * 0.08);      // -1..1 = left..right edge of the path
+    err = en * 0.9 + (mid ? ((mid.cx - half) / half) * 1.0 : 0) + (far ? ((far.cx - half) / half) * 0.8 : 0);
+    err = Math.max(-1.5, Math.min(1.5, err)); e.lastErr = err; e.lostT = 0;
+  } else { e.lostT += dt; err = e.lostT > 1.5 ? 0 : e.lastErr * 0.7; }
+  if (off || !near) { const c = centroidErr(f); if (c !== null) err = Math.max(-1.5, Math.min(1.5, c * 1.5)); }
+  e.en = en;
+  err += (w[0] - w[2]) * 1.5;                                                // nudge away from water
+  let target = BASE.cruise * (1 - 0.65 * Math.min(1, Math.abs(err)));
+  if (Math.abs(en) > BASE.edgeAt) target = Math.min(target, BASE.edgeSpeed);
+  if (warn) target = Math.min(target, BASE.edgeSpeed);
+  if (off) target = Math.min(target, BASE.recoverSpeed);
+  let thr = h.speed < target ? 1 : h.speed > target + BASE.band ? 2 : 0;
+  if (w[1] > BASE.waterAhead) { err = w[0] > w[2] ? 1 : -1; thr = h.speed > 10 ? 2 : 0; }
+  else if (!seen && e.lostT > 1.5) thr = 2;
+  if (t > 2 && h.speed < 2 && e.reverseT <= 0) e.stuckT += dt; else if (e.reverseT <= 0) e.stuckT = 0;
+  if (e.stuckT > BASE.stuckSecs) { e.reverseT = BASE.reverseSecs; e.stuckT = 0; e.flip = err >= 0 ? -1 : 1; }
+  let dir = Math.sign(err), m = Math.min(1, Math.abs(err));
+  if (e.reverseT > 0) { e.reverseT -= dt; thr = 2; dir = e.flip; m = 1; }
+  else if (off || Math.abs(en) > BASE.edgeAt) m = 1;                          // near the edge or off it: hold the steer fully
+  let steer = 1;
+  if (m >= 0.05) { const duty = Math.max(1, Math.round(Math.min(1, m / 0.3) * 4)); if ((Math.floor(e.n / dec()) % 4) < duty) steer = dir > 0 ? 2 : 0; }
+  e.prevA = [steer, thr]; setKeys({ steer, thr });
+}
+
+// ================= episodes and rewards =================
+// Good: getting closer to the goal, finishing, finishing faster, beating the best time.
+// Bad: water, going backwards, hitting things, standing still, stalling, wasting time.
+let baseRun = { att: 0, clean: 0 }, mode = 'learn', run = false, ep = null, training = false, pendingRecord = false, failures = 0, msg = '', recorder = null, chunks = [], lastRun = '';
+let buf = { fr: [], vec: [], a: [], lp: [], v: [], r: [], d: [], eps: [] };
+const dec = () => +$('dec').value;
+
+function startEpisode() {
+  const b = B(); let rec = false, m = model;
+  if (mode === 'baseline') { pendingRecord = false; b.speed = +$('spd').value; }
+  else if (pendingRecord && S.best && bestModel) { rec = true; m = bestModel; pendingRecord = false; startRecorder(); b.speed = 1; }
+  else { pendingRecord = false; b.speed = +$('spd').value; }
+  ep = { phase: 'reset', n: 0, rec, m, start: 0, bestD: 0, prevD: 0, prevS: 0, mark: 0, markT: 0, fr: [], last: null, prevA: [1, 0],
+    baseline: mode === 'baseline', lastErr: 0, lostT: 0, stuckT: 0, reverseT: 0, flip: 1, offCont: 0, offT: 0, offEvents: 0, offActive: false, en: 0,
+    ret: 0, good: 0, bad: 0, waterT: 0, waterSec: 0, hits: 0, lastF: null, lastW: [0, 0, 0] };
+  releaseAll();
+}
+function pushStep(e, r, done) {
+  if (e.rec || !e.last) return;
+  const L = e.last;
+  buf.fr.push(L.frames); buf.vec.push(L.vec); buf.a.push(L.a); buf.lp.push(L.lp); buf.v.push(L.v); buf.r.push(r * RS); buf.d.push(done ? 1 : 0);
+}
+function stepReward(e, h, w, t, dt) {
+  let r = 0, g = 0, bd = 0;
+  const dd = e.prevD - h.dist;
+  if (isFinite(dd) && Math.abs(dd) < 40) { const p = dd * 0.15; r += p; p > 0 ? (g += p) : (bd += p); }
+  const wet = Math.min(1, w[1] * 2.5 + (w[0] + w[2]) * 0.5);                // water ahead / beside the car
+  if (t > 1 && wet > 0.02) { const p = -0.6 * wet; r += p; bd += p; }
+  if (t > 1 && w[1] > 0.35) { e.waterT += dt; e.waterSec += dt; } else e.waterT = Math.max(0, e.waterT - dt);
+  if (e.prevS - h.speed > 25 && e.prevS > 20) { r -= 0.4; bd -= 0.4; e.hits++; }  // sudden speed loss = crash
+  if (t > 2 && h.speed < 2) { r -= 0.03; bd -= 0.03; }
+  const tp = S.finishes ? 0.03 : 0.01; r -= tp; bd -= tp;                    // time costs more once finishing is learned
+  e.good += g; e.bad += bd;
+  return r;
+}
+function onFrame() {
+  if (!run || !ep || training) return;
+  const b = B(), e = ep;
+  if (e.phase === 'reset') {
+    if (e.n === 0) b.key('G', true);
+    if (e.n === 3) b.key('G', false);
+    if (++e.n >= 60) {
+      const h = b.hud();
+      if (isFinite(h.dist)) {
+        if (!S.map) S.map = h.map;
+        else if (S.map !== h.map && !e.rec) { stopRun('Map changed from ' + S.map + ' to ' + h.map + '. Press Reset learning to start over on this map.'); return; }
+        e.start = e.bestD = e.prevD = e.mark = h.dist; e.prevS = h.speed; e.phase = 'run'; e.n = 0;
+      } else if (e.n > 400) endEpisode('no distance reading', 0, 0);
+    }
+    return;
+  }
+  if (++e.n % dec()) return;
+  if (e.pending) return;                                       // previous decision still being computed: wait
+  const h = b.hud(), t = e.n / 60, dt = dec() / 60;
+  const f = grab(b), w = waterStats(f); e.lastF = f; e.lastW = w;
+  if (isFinite(h.dist)) e.bestD = Math.min(e.bestD, h.dist);
+  const gone = !isFinite(h.dist), reached = gone || h.dist <= 6;
+  let r = e.last && !gone ? stepReward(e, h, w, t, dt) : 0, end = null;
+  if (reached) {
+    if (e.bestD < 60) {
+      end = 'finished';
+      let bonus = 100 + Math.max(0, 90 - t) * 0.8;
+      if (!S.finishes) bonus += 100; else if (t < S.bestTime) bonus += 60 + (S.bestTime - t) * 4;
+      r += bonus; e.good += bonus;
+    } else { end = 'lost reading'; r -= 1; e.bad -= 1; }
+  } else if (e.waterT > 2.5) { end = 'drowned'; r -= 6; e.bad -= 6; }
+  else {
+    if (e.mark - h.dist >= 2) { e.mark = h.dist; e.markT = t; }
+    else if (t - e.markT > (e.baseline ? 15 : 8)) { end = 'stalled'; r -= 4; e.bad -= 4; }
+    if (!end && t > MAXT) { end = 'timeout'; r -= 2; e.bad -= 2; }
+    if (!end && e.baseline && e.offCont > 2 && $('strict').checked) end = 'left the dirt path';
+  }
+  e.ret += r;
+  if (end) { pushStep(e, r, true); endEpisode(end, t, e.start - Math.min(e.bestD, h.dist || e.bestD)); return; }
+  pushStep(e, r, false);
+  e.prevD = h.dist; e.prevS = h.speed;
+  if (e.baseline) { drive(e, h, f, w, t, dt); return; }
+  // decide the next action
+  e.fr.push(f); if (e.fr.length > NF) e.fr.shift(); while (e.fr.length < NF) e.fr.unshift(e.fr[0]);
+  const frames = e.fr.slice(), vec = makeVec(e, h, w);
+  e.pending = true;
+  inferAsync(e.m, frames, vec).then((o) => {
+    e.pending = false;
+    if (ep !== e || !run) return;
+    if (!isFinite(o[0] + o[3] + o[6])) { stopRun('The network produced NaN. Press Reset learning and start again.'); return; }
+    const ps = softmax3(o, 0), pt = softmax3(o, 3), s = pick(ps, e.rec), th = pick(pt, e.rec);
+    e.last = { frames, vec, a: [s, th], lp: Math.log(ps[s] + 1e-8) + Math.log(pt[th] + 1e-8), v: o[6] };
+    e.prevA = [s, th]; setKeys({ steer: s, thr: th });
+  }).catch((err) => { e.pending = false; console.error(err); stopRun('Bot error while choosing an action: ' + (err && err.message || err)); });
+}
+async function endEpisode(reason, t, prog) {
+  const e = ep; ep = null; releaseAll();
+  const b = B(); if (b) b.speed = 0;
+  lastRun = (e.rec ? 'Recorded: ' : '') + reason + ', ' + Math.max(0, prog).toFixed(0) + ' m in ' + t.toFixed(1) + ' s';
+  lastRun += '  (+' + e.good.toFixed(1) + ' good / ' + e.bad.toFixed(1) + ' bad, water ' + e.waterSec.toFixed(1) + ' s, crashes ' + e.hits + ')';
+  if (e.baseline) lastRun += '  off-path: ' + e.offEvents + ' event(s), ' + e.offT.toFixed(1) + ' s';
+  if (e.rec) { stopRecorder(); if (run) startEpisode(); return; }
+  if (e.baseline) {
+    const Bs = S.baseline = S.baseline || { attempts: 0, finishes: 0, clean: 0, best: 0, times: [] };
+    if (reason === 'no distance reading') failures++;
+    else {
+      failures = 0; Bs.attempts++; baseRun.att++;
+      if (reason === 'finished') {
+        Bs.finishes++;
+        if (e.offEvents === 0) { Bs.clean = (Bs.clean || 0) + 1; baseRun.clean++; Bs.times = Bs.times.concat(+t.toFixed(2)).slice(-20); if (!Bs.best || t < Bs.best) Bs.best = +t.toFixed(2); }
+      }
+    }
+    save();
+    if (failures >= 4) { stopRun('Cannot read the distance to the goal. Load a map and press Play in the player first.'); return; }
+    if (run && baseRun.clean < 3 && baseRun.att < 8) startEpisode();
+    else stopRun(baseRun.clean ? 'Baseline done: best clean time ' + Bs.best.toFixed(2) + ' s (' + baseRun.clean + ' clean finish(es) this session).' : 'Baseline done: no clean finish (stayed on the path all the way). See the last run line; try calibrating the dirt path.');
+    return;
+  }
+  if (reason === 'no distance reading') failures++; else failures = 0;
+  if (failures >= 4) { stopRun('Cannot read the distance to the goal. Load a map and press Play in the player first.'); return; }
+  if (reason !== 'no distance reading') {
+    S.episodes++;
+    buf.eps.push({ ret: e.ret, prog: Math.max(0, prog), fin: reason === 'finished' ? 1 : 0 });
+    if (reason === 'finished') {
+      S.finishes++; S.times.push(+t.toFixed(2)); S.times = S.times.slice(-60);
+      if (!S.bestTime || t < S.bestTime) {
+        S.bestTime = +t.toFixed(2); S.best = { t: S.bestTime, gen: S.gen, at: new Date().toISOString() };
+        msg = 'New best time: ' + S.bestTime.toFixed(2) + ' s';
+        await persist(model, BEST_URL); bestModel = await loadOr(BEST_URL);
+      }
+    }
+  }
+  if (run && buf.r.length >= ROLLOUT) await trainUpdate();
+  save();
+  if (run) startEpisode();
+}
+
+// ================= PPO training =================
+async function trainUpdate() {
+  training = true; msg = 'Training…';
+  const N = buf.r.length, adv = new Float32Array(N), ret = new Float32Array(N);
+  let gae = 0;
+  for (let i = N - 1; i >= 0; i--) {
+    const nt = buf.d[i] ? 0 : 1, nv = nt && i + 1 < N ? buf.v[i + 1] : 0;
+    gae = buf.r[i] + GAMMA * nv - buf.v[i] + GAMMA * LAM * nt * gae; adv[i] = gae; ret[i] = gae + buf.v[i];
+  }
+  const mu = adv.reduce((a, v) => a + v, 0) / N, sd = Math.sqrt(adv.reduce((a, v) => a + (v - mu) * (v - mu), 0) / N) + 1e-6;
+  for (let i = 0; i < N; i++) adv[i] = (adv[i] - mu) / sd;
+  const idx = Array.from({ length: N }, (_, i) => i);
+  let stepsDone = 0; const stepsTotal = EPOCHS * Math.ceil(N / MB);
+  for (let epoch = 0; epoch < EPOCHS; epoch++) {
+    for (let i = N - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+    for (let s = 0; s < N; s += MB) {
+      const ids = idx.slice(s, s + MB), m = ids.length;
+      ids.forEach((id, k) => fillImg(mbBuf, k * IH * IW * NC, buf.fr[id]));
+      const T = {
+        img: tf.tensor4d(mbBuf.subarray(0, m * IH * IW * NC), [m, IH, IW, NC]),
+        vec: tf.tensor2d(Float32Array.from(ids.flatMap((id) => Array.from(buf.vec[id]))), [m, NV]),
+        as: tf.tensor1d(ids.map((id) => buf.a[id][0]), 'int32'), at: tf.tensor1d(ids.map((id) => buf.a[id][1]), 'int32'),
+        lp: tf.tensor1d(ids.map((id) => buf.lp[id])), adv: tf.tensor1d(ids.map((id) => adv[id])), ret: tf.tensor1d(ids.map((id) => ret[id])),
+      };
+      const { value, grads } = tf.variableGrads(() => {
+        const [lg, v] = model.apply([T.img, T.vec]);
+        const ls = tf.logSoftmax(lg.slice([0, 0], [-1, 3])), lt = tf.logSoftmax(lg.slice([0, 3], [-1, 3]));
+        const lp = ls.mul(tf.oneHot(T.as, 3)).sum(1).add(lt.mul(tf.oneHot(T.at, 3)).sum(1));
+        const ratio = lp.sub(T.lp).exp();
+        const pl = tf.minimum(ratio.mul(T.adv), ratio.clipByValue(1 - CLIP, 1 + CLIP).mul(T.adv)).mean().neg();
+        const vl = v.squeeze([1]).sub(T.ret).square().mean();
+        const ent = ls.exp().mul(ls).sum(1).add(lt.exp().mul(lt).sum(1)).neg().mean();
+        return pl.add(vl.mul(0.25)).sub(ent.mul(ENT));
+      });
+      const names = Object.keys(grads);
+      const gn = tf.tidy(() => tf.sqrt(tf.addN(names.map((n) => grads[n].square().sum())))), norm = (await gn.data())[0]; gn.dispose();
+      const k = Math.min(1, 0.5 / (norm + 1e-6)), cl = {}; names.forEach((n) => { cl[n] = grads[n].mul(k); });
+      opt.applyGradients(cl);
+      Object.values(cl).forEach((x) => x.dispose()); Object.values(grads).forEach((x) => x.dispose()); value.dispose(); Object.values(T).forEach((x) => x.dispose());
+      msg = 'Training… ' + Math.round((100 * ++stepsDone) / stepsTotal) + '%';
+      await tf.nextFrame();
+    }
+  }
+  const E = buf.eps, avg = (k) => (E.length ? E.reduce((a, p) => a + p[k], 0) / E.length : 0);
+  S.hist.push({ ret: avg('ret'), prog: avg('prog'), fin: avg('fin') }); S.hist = S.hist.slice(-300); S.gen++;
+  buf = { fr: [], vec: [], a: [], lp: [], v: [], r: [], d: [], eps: [] };
+  if (S.gen % 3 === 0) await persist(model, MODEL_URL);
+  training = false; msg = 'Update ' + S.gen + ' done.';
+}
+
+// ================= run control =================
+function startRun(m) {
+  const b = B(); mode = m || 'learn'; baseRun = { att: 0, clean: 0 };
+  if (mode === 'learn' && !ready) { msg = initMsg; return; }
+  if (!b || !b.canvas()) { msg = 'Game not ready yet.'; return; }
+  if (run) return;
+  run = true; failures = 0; b.onFrame = onFrame; fr.focus(); startEpisode();
+}
+function stopRun(m) { if (model && !training && S.gen) persist(model, MODEL_URL); run = false; ep = null; releaseAll(); const b = B(); if (b) b.speed = 1; if (recorder) stopRecorder(true); msg = m || 'Stopped.'; save(); }
+
+// ================= recording =================
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
+function startRecorder() {
+  const types = ['video/webm;codecs=vp9', 'video/webm'], mt = types.find((t) => MediaRecorder.isTypeSupported(t));
+  chunks = []; recorder = new MediaRecorder(B().canvas().captureStream(60), { mimeType: mt, videoBitsPerSecond: 8e6 });
+  recorder.ondataavailable = (ev) => chunks.push(ev.data);
+  recorder.onstop = () => { if (!recorder.cancel) download(new Blob(chunks, { type: 'video/webm' }), 'best.webm'); recorder = null; };
+  recorder.start();
+}
+function stopRecorder(cancel) { if (recorder) { recorder.cancel = !!cancel; recorder.stop(); } }
+
+// ================= buttons =================
+$('start').onclick = () => startRun('learn');
+$('base').onclick = () => { if (run) { msg = 'Press Stop first.'; return; } startRun('baseline'); };
+$('stop').onclick = () => stopRun();
+$('spd').value = cfg.spd; $('spdv').textContent = cfg.spd;
+$('spd').oninput = () => { $('spdv').textContent = $('spd').value; cfg.spd = +$('spd').value; saveCfg(); const b = B(); if (b && run && ep && !ep.rec && !training) b.speed = +$('spd').value; };
+$('dec').value = cfg.dec;
+const decUI = () => { $('decv').textContent = $('dec').value; $('decf').textContent = Math.round(60 / $('dec').value); };
+$('dec').oninput = () => { decUI(); cfg.dec = +$('dec').value; saveCfg(); }; decUI();
+$('res').value = cfg.res;
+$('res').onchange = () => { cfg.res = $('res').value; saveCfg(); location.reload(); };
+$('eyehide').onclick = () => { const bd = $('eyebody'); const hide = bd.style.display !== 'none'; bd.style.display = hide ? 'none' : ''; $('eyehide').textContent = hide ? '+' : '–'; };
+$('cal').onclick = () => calibrateWater('water');
+$('cald').onclick = () => calibrateWater('dirt');
+$('caldx').onclick = () => { cfg.dirt = null; saveCfg(); msg = 'Dirt calibration cleared (using the default brown guess).'; };
+$('calx').onclick = () => { cfg.water = null; saveCfg(); msg = 'Water calibration cleared (using the default blue guess).'; };
+$('rec').onclick = () => { if (mode === 'baseline') mode = 'learn'; if (!S.best || !bestModel) { msg = 'No finished run yet to replay.'; return; } pendingRecord = true; msg = 'Will record the best run after the current run.'; if (!run) startRun('learn'); };
+$('exp').onclick = () => { download(new Blob([JSON.stringify({ map: S.map, generation: S.gen, finishes: S.finishes, bestTime: S.bestTime, times: S.times, best: S.best, baseline: S.baseline }, null, 1)], { type: 'application/json' }), 'best.json'); };
+$('wts').onclick = async () => { if (model) try { await model.save('downloads://hoone-bot-' + cfg.res); } catch (e) { msg = 'Could not export the brain.'; } };
+$('reset').onclick = async () => {
+  stopRun('Learning reset.');
+  for (const u of [MODEL_URL, BEST_URL]) { try { await tf.io.removeModel(u); } catch (e) {} }
+  S = { gen: 0, episodes: 0, finishes: 0, bestTime: 0, times: [], hist: [], map: '', best: null, baseline: S.baseline };
+  buf = { fr: [], vec: [], a: [], lp: [], v: [], r: [], d: [], eps: [] };
+  if (model) model.dispose(); model = buildModel(); bestModel = null; opt = tf.train.adam(LR); save();
+};
+$('probe').onclick = () => { const b = B(); $('out').value = b ? JSON.stringify(b.probe(), null, 1) : 'Game not reachable yet.'; };
+$('keyw').onclick = () => { const b = B(); if (!b) return; b.key('W', true); setTimeout(() => b.key('W', false), 1500); };
+$('keyg').onclick = () => { const b = B(); if (!b) return; b.key('G', true); setTimeout(() => b.key('G', false), 100); };
+
+// ================= display =================
+const ch = $('chart').getContext('2d'), eyeC = $('eye'), eye = eyeC.getContext('2d');
+eyeC.width = IW; eyeC.height = IH;
+setInterval(() => {
+  const b = B(), h = b && b.hud && b.hud();
+  const state = !ready ? initMsg : run ? (training ? 'Training the network' : ep ? (ep.baseline ? 'Baseline test (scripted driver)' : ep.rec ? 'Recording best run' : 'Learning') : 'Starting') : 'Stopped';
+  const L = [state, msg];
+  L.push('Map: ' + (S.map || '?') + '   Updates: ' + S.gen + '   Runs: ' + S.episodes);
+  L.push('Buffer: ' + buf.r.length + '/' + ROLLOUT + ' steps   Vision: ' + IW + '×' + IH + '×3 frames');
+  if (ready) L.push('GPU tensors: ' + tf.memory().numTensors);
+  if (h) L.push('Goal: ' + (isFinite(h.dist) ? h.dist.toFixed(0) + ' m' : '–') + '   Speed: ' + h.speed);
+  if (ep && ep.baseline && ep.phase === 'run') L.push('On path: ' + (ep.offCont > 0 ? 'NO' : 'yes') + '   off-path events: ' + ep.offEvents + ' (' + ep.offT.toFixed(1) + ' s)   edge offset: ' + ep.en.toFixed(2));
+  if (ep && ep.phase === 'run') L.push('Keys held: ' + ['W','A','S','D'].filter((k) => held[k]).join('') + '   decisions: ' + (ep.last ? 'yes' : 'none yet'));
+  if (ep && ep.phase === 'run') L.push('This run: +' + ep.good.toFixed(1) + ' good / ' + ep.bad.toFixed(1) + ' bad   water ' + ep.waterSec.toFixed(1) + ' s');
+  if (lastRun) L.push('Last: ' + lastRun);
+  $('stats').textContent = L.filter(Boolean).join('\n');
+  const T = S.times;
+  const Bs = S.baseline, bl = Bs ? '\nBaseline (scripted): ' + (Bs.best ? 'best clean ' + Bs.best.toFixed(2) + ' s, ' : 'no clean finish, ') + (Bs.clean || 0) + ' clean / ' + Bs.finishes + ' finished / ' + Bs.attempts + ' attempts' : '';
+  $('times').textContent = (S.finishes ? 'Finishes: ' + S.finishes + '\nBest: ' + S.bestTime.toFixed(2) + ' s\nRecent: ' + T.slice(-8).map((x) => x.toFixed(1)).join(', ') + ' s' : 'No learned finish yet. First goal: reach the end once.') + bl;
+  if (!training && $('eyebody').style.display !== 'none') {
+    let f = ep && ep.lastF, src = 'bot input';
+    if (!f) { try { const gb = B(); if (gb && gb.canvas() && gb.canvas().width) { f = grab(gb); src = 'live preview'; } } catch (err) {} }
+    if (f) {
+      const ov = $('ovl').checked, img = eye.createImageData(IW, IH);
+      for (let p = 0; p < IW * IH; p++) {
+        let r = f[p * 3], g = f[p * 3 + 1], bl = f[p * 3 + 2];
+        const row = Math.floor(p / IW), x = p % IW;
+        if (ov && row >= WY0 && !inCar(x, row)) {
+          if (isWater(r, g, bl)) { r = Math.min(255, r * 0.4 + 180); g *= 0.4; bl *= 0.4; }
+          else if (isDirt(r, g, bl)) { g = Math.min(255, g * 0.4 + 170); r *= 0.4; bl *= 0.4; }
+        }
+        img.data[p * 4] = r; img.data[p * 4 + 1] = g; img.data[p * 4 + 2] = bl; img.data[p * 4 + 3] = 255;
+      }
+      eye.putImageData(img, 0, 0);
+      if (ov) { eye.strokeStyle = '#3b82f6'; eye.lineWidth = 1; eye.strokeRect(Math.round(IW * CAR.x0) + 0.5, Math.round(IH * CAR.y0) + 0.5, Math.round(IW * (CAR.x1 - CAR.x0)), Math.round(IH * (CAR.y1 - CAR.y0))); eye.beginPath(); eye.moveTo(0, WY0 + 0.5); eye.lineTo(IW, WY0 + 0.5); eye.strokeStyle = 'rgba(255,255,255,.35)'; eye.stroke(); }
+      $('eyeinfo').textContent = IW + '×' + IH + ' · ' + src;
+    } else $('eyeinfo').textContent = 'waiting for the game…';
+  }
+  ch.clearRect(0, 0, 340, 120);
+  const hs = S.hist;
+  [['ret', '#8a8f98'], ['prog', '#e8832a']].forEach(([k, col]) => {
+    const lo = Math.min(0, ...hs.map((p) => p[k])), hi = Math.max(1e-6, ...hs.map((p) => p[k])), span = hi - lo || 1;
+    ch.strokeStyle = col; ch.lineWidth = 2; ch.beginPath();
+    hs.forEach((p, i) => { const x = hs.length < 2 ? 4 : 4 + (i / (hs.length - 1)) * 332, y = 114 - ((p[k] - lo) / span) * 106; i ? ch.lineTo(x, y) : ch.moveTo(x, y); });
+    ch.stroke();
+  });
+}, 300);
+
+init();
+</script>
+</body>
+</html>
